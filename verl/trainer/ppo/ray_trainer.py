@@ -1203,6 +1203,20 @@ class RayPPOTrainer(object):
                         metrics["effective_examples"] = batch.batch.batch_size[0]
                         metrics["correct_count"] = correct_count
                         metrics["incorrect_count"] = incorrect_count
+
+                        # Adaptive Lambda Scheduling: dynamically set positive_advantage_weight
+                        # based on current batch accuracy
+                        adaptive_lambda_enabled = self.config.algorithm.get('adaptive_lambda', False)
+                        if adaptive_lambda_enabled and advantage == 'weighted':
+                            batch_accuracy = correct_count.item() / (correct_count.item() + incorrect_count.item())
+                            adaptive_lambda = max(0.05, batch_accuracy)
+                            tqdm.write(f"[Adaptive Lambda] batch_accuracy={batch_accuracy:.4f}, lambda={adaptive_lambda:.4f}")
+                            metrics["adaptive_lambda"] = adaptive_lambda
+                            metrics["batch_accuracy"] = batch_accuracy
+                            effective_weight = adaptive_lambda
+                        else:
+                            effective_weight = self.config.algorithm.positive_advantage_weight
+
                         # compute advantages, executed on the driver process
                         batch = compute_advantage(batch,
                                                   adv_estimator=self.config.algorithm.adv_estimator,
@@ -1210,7 +1224,7 @@ class RayPPOTrainer(object):
                                                   lam=self.config.algorithm.lam,
                                                   num_repeat=self.config.actor_rollout_ref.rollout.n,
                                                   advantage=advantage,
-                                                  positive_advantage_weight=self.config.algorithm.positive_advantage_weight,
+                                                  positive_advantage_weight=effective_weight,
                                                   )
                     # update critic
                     if self.use_critic:

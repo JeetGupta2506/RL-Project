@@ -74,7 +74,7 @@ actor_rollout_ref:
     prompt_length: ${data.max_prompt_length}  # not use for opensource
     response_length: ${data.max_response_length}
     # for vllm rollout
-    dtype: bfloat16 # should align with FSDP
+    dtype: float16 # float16 for T4 GPUs (no bf16 support)
     gpu_memory_utilization: 0.5
     ignore_eos: False
     enforce_eager: True
@@ -161,6 +161,7 @@ algorithm:
   adv_estimator: gae
   advantage: positive
   positive_advantage_weight: 1
+  adaptive_lambda: false  # when true + advantage=weighted, lambda = max(0.05, batch_accuracy)
   kl_penalty: kl  # how to estimate kl divergence
   kl_ctrl:
     type: fixed
