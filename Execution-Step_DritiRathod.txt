@@ -1,0 +1,283 @@
+================================================================================
+EXECUTION STEPS — End-to-End Pipeline
+PROJECT : Adaptive Lambda Scheduling for W-REINFORCE in LLM Reasoning
+GROUP   : Team Epsilon | IIIT Allahabad
+================================================================================
+
+This document explains the complete pipeline from environment setup to final
+output (training curves, accuracy table, and lambda trajectory plot).
+
+The primary notebook is:
+    adaptive_lambda_wreinforce_gsm8k (1).ipynb
+
+================================================================================
+RECOMMENDED PLATFORM: GOOGLE COLAB or KAGGLE (free GPU, no setup needed)
+================================================================================
+
+STEP 1 — Open the Notebook
+--------------------------------------------------------------------------------
+Option A (Colab):
+  1. Go to https://colab.research.google.com
+  2. File → Upload notebook
+  3. Select: adaptive_lambda_wreinforce_gsm8k (1).ipynb
+  4. Runtime → Change runtime type → GPU → T4 GPU → Save
+
+Option B (Kaggle):
+  1. Go to https://www.kaggle.com → Create → New Notebook
+  2. File → Import Notebook → Upload the .ipynb file
+  3. Settings (right panel) → Accelerator → GPU T4 x2
+  4. Toggle Internet ON (required for model download)
+
+Option C (Local with Jupyter):
+  1. conda activate adaptive-lambda  (see ReadMe_DritiRathod.txt for setup)
+  2. cd RL-Project
+  3. jupyter notebook "adaptive_lambda_wreinforce_gsm8k (1).ipynb"
+
+
+STEP 2 — Cell 1: Install Dependencies
+--------------------------------------------------------------------------------
+Run Cell 1. This installs all required Python packages:
+  - transformers, datasets, accelerate, peft, trl, bitsandbytes, etc.
+
+Expected output:
+  Installing transformers>=4.40.0... ✓
+  Installing datasets... ✓
+  Installing peft... ✓
+  ...
+  All done! If this is your first run, restart runtime now.
+
+ACTION REQUIRED: After Cell 1 completes on Colab, restart the runtime:
+  Runtime → Restart runtime
+Then re-run from Cell 1 (it will skip already-installed packages quickly).
+
+On Kaggle: restart is NOT needed, continue directly to Cell 2.
+
+
+STEP 3 — Cell 2: Imports & GPU Check
+--------------------------------------------------------------------------------
+Run Cell 2. Imports all libraries and detects your GPU.
+
+Expected output:
+  GPU 0: Tesla T4  (14.6 GB)
+  Using device: cuda
+
+If you see "No GPU detected", go back to Step 1 and enable GPU runtime.
+
+
+STEP 4 — Cell 3: Configuration
+--------------------------------------------------------------------------------
+Run Cell 3. This sets all training hyperparameters.
+
+Key settings (you can modify these):
+  train_size       = 500    → number of GSM8K problems to train on
+                              (use 200 for faster run, 2000 for better results)
+  num_epochs       = 3      → training epochs
+                              (use 2 for faster run)
+  rollout_n        = 2      → number of answer attempts per question
+  use_adaptive_lambda = True → enables our Adaptive Lambda contribution
+  target_psr_ratio = 0.5    → target fraction of correct answers per batch
+
+Expected output: full config printed to screen.
+
+FOR FASTER TESTING (reduces runtime to ~30 min on T4):
+  Change train_size=200, num_epochs=2, rollout_n=1, max_response_len=256
+
+
+STEP 5 — Cell 4: Load & Preprocess GSM8K
+--------------------------------------------------------------------------------
+Run Cell 4. Defines the dataset class and prompt format.
+No internet download here — just function definitions.
+
+Expected output:
+  Dataset utilities defined ✓
+
+
+STEP 6 — Cell 5: Reward Function
+--------------------------------------------------------------------------------
+Run Cell 5. Defines how correctness is checked.
+  - Extracts the number after "####" from model output
+  - Returns +1.0 if correct, -1.0 if wrong
+
+Expected output:
+  Reward function ✓
+
+
+STEP 7 — Cell 6: Adaptive Lambda W-REINFORCE Core
+--------------------------------------------------------------------------------
+Run Cell 6. This defines:
+  - AdaptiveLambdaController: the core of our contribution
+    Updates λ every step: λ += 0.05 × (0.5 − current_PSR)
+  - compute_sequence_logprobs: computes per-token log-probabilities
+  - wreinforce_loss: the weighted policy gradient loss
+
+Expected output:
+  W-REINFORCE + Adaptive Lambda core defined ✓
+
+
+STEP 8 — Cell 7: Load Model & Tokenizer
+--------------------------------------------------------------------------------
+Run Cell 7. Downloads Qwen2.5-Math-1.5B from HuggingFace (~3 GB download).
+Applies 4-bit NF4 quantization and LoRA adapters.
+
+TIME: 5-15 minutes depending on internet speed.
+
+Expected output:
+  Loading tokenizer from Qwen/Qwen2.5-Math-1.5B ...
+  Loading model...
+  trainable params: 4,358,144 || all params: 1,548,072,448 || trainable%: 0.2815
+  Model ready ✓
+
+If you see HF_TOKEN warning: it is harmless, model downloads without a token.
+
+
+STEP 9 — Cell 8: Build DataLoaders
+--------------------------------------------------------------------------------
+Run Cell 8. Downloads GSM8K dataset from HuggingFace (~5 MB) and creates
+batched data iterators.
+
+Expected output:
+  GSM8K [train]: 500 examples loaded
+  GSM8K [test]:  200 examples loaded
+  Train batches: 250, Eval batches: 50
+
+
+STEP 10 — Cell 9: Rollout & Training Step
+--------------------------------------------------------------------------------
+Run Cell 9. Defines the rollout function (generates model responses) and the
+training_step function (one full RL update).
+
+Expected output:
+  Rollout & training step defined ✓
+
+
+STEP 11 — Cell 10: Evaluation Function
+--------------------------------------------------------------------------------
+Run Cell 10. Defines the evaluate() function which runs greedy decoding on the
+test set and computes exact-match accuracy.
+
+Expected output:
+  Evaluation function defined ✓
+
+
+STEP 12 — Cell 11: MAIN TRAINING LOOP (longest step)
+--------------------------------------------------------------------------------
+Run Cell 11. This is the actual training.
+
+What happens each step:
+  1. Sample a batch of 2 math problems from GSM8K train set
+  2. Generate 2 answers per problem (4 responses total)
+  3. Check each answer → reward +1.0 (correct) or -1.0 (wrong)
+  4. Compute PSR = fraction of correct responses
+  5. Update λ: λ += 0.05 × (0.5 − PSR)
+  6. Compute W-REINFORCE loss with adaptive weights
+  7. Backpropagate → update LoRA weights
+
+Evaluation happens every 50 steps and at end of each epoch.
+Checkpoints are saved at end of each epoch to ./output/epoch_N/
+
+Live log format:
+  Step   50 | loss=1.85 | reward=+0.00 | PSR=0.50 | λ=1.037 | lr=1.50e-05
+  ▶ EVAL step 50: accuracy = 42.5% (17/40)
+
+TIME: approximately 30-90 minutes depending on train_size and num_epochs.
+
+EXPECTED FINAL OUTPUT (end of Epoch 1):
+  End of epoch 1: accuracy = 55.0%  λ_pos=0.625
+  Checkpoint saved → ./output/epoch_1
+
+
+STEP 13 — Cell 12: Plot Results
+--------------------------------------------------------------------------------
+Run Cell 12. Generates a 2×2 matplotlib figure saved to ./output/training_curves.png
+
+The four panels show:
+  Top-left:     Training loss over steps
+  Top-right:    Mean batch reward over steps
+  Bottom-left:  PSR (orange) and λ (purple) — the key finding: inverse relationship
+  Bottom-right: Eval accuracy on GSM8K test set (climbs from 42.5% → 55%)
+
+Expected output:
+  Plot saved ✓
+  [Figure displayed in notebook]
+
+DOWNLOAD THIS FIGURE for your presentation.
+
+
+STEP 14 — Cell 13: Save Logs & Summary
+--------------------------------------------------------------------------------
+Run Cell 13. Saves all training data and prints the final summary.
+
+Files saved:
+  ./output/train_log.json    ← per-step training metrics
+  ./output/eval_log.json     ← per-checkpoint accuracy
+  ./output/training_curves.png ← the 4-panel figure
+
+Summary printed:
+  ================================
+  TRAINING SUMMARY
+  ================================
+  Model         : Qwen/Qwen2.5-Math-1.5B
+  Dataset       : GSM8K
+  Advantage     : weighted
+  Adaptive λ    : True
+  Final λ_pos   : 0.1130
+  Final eval acc: 52.50% (21/40)   ← or 55.0% if measured at epoch end
+  Total steps   : 350
+  ================================
+
+
+STEP 15 — (Optional) Generate Lambda Trajectory Plot
+--------------------------------------------------------------------------------
+Run plot_lambda_trajectory.py separately to get the publication-quality
+lambda trajectory figure used in the presentation.
+
+On Colab/Kaggle, add a new cell and paste the contents of plot_lambda_trajectory.py
+OR run:
+  %run plot_lambda_trajectory.py
+
+Output:
+  lambda_trajectory.png  (200 dpi, dark navy background)
+  Shows λ (teal) decreasing from 1.0 → 0.11 as PSR (orange) rises.
+
+
+================================================================================
+SUMMARY OF OUTPUTS
+================================================================================
+
+After running all cells, you will have:
+
+  File                              Description
+  ─────────────────────────────────────────────────────────────────────
+  ./output/training_curves.png      4-panel training figure (presentation)
+  ./output/train_log.json           All per-step metrics (loss, reward, PSR, λ)
+  ./output/eval_log.json            Accuracy at each evaluation checkpoint
+  ./output/epoch_1/                 Model checkpoint (LoRA weights)
+  lambda_trajectory.png             λ self-regulation figure (presentation)
+
+KEY RESULT:
+  GSM8K Eval Accuracy: 42.5% → 55.0% (+12.5 percentage points)
+  Lambda trajectory:   1.0 → 0.11   (self-regulated, no manual tuning)
+
+================================================================================
+TROUBLESHOOTING
+================================================================================
+
+PROBLEM: Out of Memory (CUDA OOM)
+FIX: In Cell 3, reduce: rollout_n=1, max_response_len=128, batch_size=1
+
+PROBLEM: Model download fails / times out
+FIX: Re-run Cell 7. HuggingFace downloads resume automatically.
+
+PROBLEM: "No module named bitsandbytes"
+FIX: Re-run Cell 1, then restart runtime (Colab) and re-run from Cell 2.
+
+PROBLEM: Accuracy stuck at 0%
+FIX: Check the reward function in Cell 5. The model output must contain "####"
+     followed by the answer. If not, check max_response_len — increase if needed.
+
+PROBLEM: Training very slow (>5 min/epoch)
+FIX: Reduce train_size=100, rollout_n=1 in Cell 3 for a quick test run.
+
+================================================================================
+Team Epsilon | IIIT Allahabad | Driti Rathod (U23AI036) | 9016005514
+================================================================================

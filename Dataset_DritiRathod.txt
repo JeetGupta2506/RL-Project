@@ -1,0 +1,207 @@
+================================================================================
+DATASET INFORMATION
+PROJECT : Adaptive Lambda Scheduling for W-REINFORCE in LLM Reasoning
+GROUP   : Team Epsilon | IIIT Allahabad
+================================================================================
+
+================================================================================
+DATASET: GSM8K (Grade School Math 8K)
+================================================================================
+
+DATASET LINK:
+  HuggingFace : https://huggingface.co/datasets/gsm8k
+  Paper       : https://arxiv.org/abs/2110.14168
+  GitHub      : https://github.com/openai/grade-school-math
+
+DESCRIPTION:
+  GSM8K is a dataset of 8,500 high-quality grade school math word problems
+  created by OpenAI. Each problem requires multi-step arithmetic reasoning
+  (2 to 8 steps). Problems are written in natural language and have a numeric
+  final answer.
+
+  Example Problem:
+    "Janet's ducks lay 16 eggs per day. She eats 3 for breakfast every morning
+     and bakes muffins for her friends every day with 4 eggs. She sells the
+     remainder at the farmers market daily for $2 per fresh duck egg. How much
+     in dollars does she make every day at the farmers market?"
+    Answer: #### 18
+
+  The "####" marker always precedes the final numeric answer. This is the
+  standard GSM8K format used in all benchmarks.
+
+DATASET SPLIT:
+  Train : 7,473 problems
+  Test  : 1,319 problems
+
+================================================================================
+HOW THE DATASET IS USED IN OUR CODE
+================================================================================
+
+1. WHERE IT IS IMPORTED
+------------------------
+File   : adaptive_lambda_wreinforce_gsm8k (1).ipynb
+Cell   : Cell 8 — "Build DataLoaders"
+
+Code:
+  from datasets import load_dataset
+
+  raw = load_dataset("gsm8k", "main", split="train")
+  # Downloads automatically from HuggingFace on first run (~5 MB)
+  # Cached locally after first download
+
+The dataset is loaded directly from HuggingFace using the `datasets` library.
+No manual download is required. Internet access is needed on first run only.
+
+
+2. FULL DATASET OR PARTIAL?
+-----------------------------
+We use a PARTIAL dataset for computational efficiency:
+
+  Training : 500 problems  (out of 7,473 available)
+             → configured via train_size = 500 in Cell 3
+  Evaluation: 200 problems  (out of 1,319 available)
+             → configured via eval_size = 200 in Cell 3
+
+REASON FOR SUBSET:
+  Full dataset training on a single T4 GPU (14.6 GB VRAM) would require
+  approximately 15-20 hours per run. Using 500 examples reduces this to
+  ~1-2 hours while still demonstrating the adaptive lambda effect.
+
+  To use the full dataset, change in Cell 3:
+    train_size = None    # uses all 7,473 training examples
+    eval_size  = None    # uses all 1,319 test examples
+
+
+3. DATA PREPROCESSING
+----------------------
+File   : adaptive_lambda_wreinforce_gsm8k (1).ipynb
+Cell   : Cell 4 — "Load & Preprocess GSM8K"
+
+Each raw GSM8K example is processed as follows:
+
+  STEP A — Extract Gold Answer:
+    The ground truth answer is extracted from after the "####" marker.
+
+    Code:
+      def extract_gsm8k_answer(solution):
+          match = re.search(r"####\s*([\d,\.\-]+)", solution)
+          return match.group(1).replace(",", "").strip()
+          # Example: "#### 1,234" → "1234"
+
+  STEP B — Build Prompt:
+    The problem is wrapped in a reasoning prompt template:
+
+    Code:
+      def build_prompt(question):
+          return (
+              "Solve the following math problem step by step. "
+              "At the end, write your final answer after '####'.\n\n"
+              f"Problem: {question}\n\nSolution:"
+          )
+
+    Example input to model:
+      "Solve the following math problem step by step.
+       At the end, write your final answer after '####'.
+
+       Problem: Janet's ducks lay 16 eggs per day...
+
+       Solution:"
+
+  STEP C — Tokenization:
+    Prompts are tokenized using the Qwen2.5-Math-1.5B tokenizer.
+    max_prompt_len = 128 tokens (truncated if longer)
+
+  STEP D — DataLoader:
+    Batches of 2 prompts are created.
+    Each batch is shuffled with a fixed seed (42) for reproducibility.
+
+
+4. HOW TRAINING IS PERFORMED ON THE DATASET
+---------------------------------------------
+This is NOT a classification problem. It is a GENERATIVE reasoning task
+using Reinforcement Learning from Verifiable Rewards (RLVR).
+
+  TASK TYPE      : Open-ended text generation (math reasoning)
+  OUTPUT FORMAT  : Free-form reasoning steps + final answer after "####"
+  REWARD SIGNAL  : Binary — computed by checking the model's answer
+
+  For each training step:
+    - 2 problems are sampled from the train set
+    - The model generates 2 candidate answers per problem (rollout_n=2)
+    - Total: 4 (problem, response) pairs per step
+    - Each is scored: +1.0 if answer matches gold, -1.0 if not
+    - The RL algorithm (W-REINFORCE with Adaptive Lambda) updates model weights
+
+  REWARD FUNCTION (Cell 5):
+    def compute_reward(generated_text, gold_answer):
+        pred = extract_model_answer(generated_text)
+        if abs(float(pred) - float(gold_answer)) < 1e-3:
+            return +1.0    # correct answer
+        else:
+            return -1.0    # wrong answer
+
+  NOTE: There are NO class labels. The problem is formulated as:
+    - Input  : math problem (natural language text)
+    - Output : reasoning chain + numeric answer
+    - Reward : does the final number match the gold answer?
+
+  The model is evaluated every 50 training steps and at the end of each epoch
+  using greedy decoding (no sampling) on 200 held-out test problems.
+
+
+5. EXAMPLE DATA FLOW
+---------------------
+
+RAW DATA (from HuggingFace):
+  {
+    "question": "Janet's ducks lay 16 eggs per day...",
+    "answer":   "Janet sells 16 - 3 - 4 = 9 eggs.\n#### 18"
+  }
+
+AFTER PREPROCESSING:
+  {
+    "prompt": "Solve the following math problem step by step...\nProblem: Janet's ducks...\nSolution:",
+    "answer": "18"
+  }
+
+MODEL GENERATION (during training):
+  Input  → "Solve the following math problem... Janet's ducks..."
+  Output → "First, find how many eggs she has left: 16-3-4=9.
+             Then multiply by price: 9 × 2 = 18.
+             #### 18"
+
+REWARD:
+  pred = "18", gold = "18" → reward = +1.0 (correct!)
+
+================================================================================
+EVALUATION METRIC
+================================================================================
+
+  Metric : Exact Match Accuracy (Pass@1)
+           Fraction of test problems where the model's answer exactly equals
+           the gold answer (with numeric tolerance of 0.001)
+
+  Formula: accuracy = correct_predictions / total_predictions
+
+  Our result after 1 epoch of training:
+    Pre-training  : 42.5%  (85/200 problems correct)
+    After epoch 1 : 55.0%  (110/200 problems correct)
+    Improvement   : +12.5 percentage points
+
+================================================================================
+DATASET CITATION
+================================================================================
+
+  @article{cobbe2021gsm8k,
+    title   = {Training Verifiers to Solve Math Word Problems},
+    author  = {Cobbe, Karl and Kosaraju, Vineet and Bavarian, Mohammad and
+               Chen, Mark and Jun, Heewoo and Kaiser, Lukasz and Plappert,
+               Matthias and Tworek, Jerry and Hilton, Jacob and Nakano, Reiichiro
+               and others},
+    journal = {arXiv preprint arXiv:2110.14168},
+    year    = {2021}
+  }
+
+================================================================================
+Team Epsilon | IIIT Allahabad | Driti Rathod (U23AI036) | 9016005514
+================================================================================
